@@ -123,6 +123,17 @@ function mapWebSpeechErrorToMessage(code: string | undefined, isKn: boolean): st
   }
 }
 
+function renderFormattedLine(line: string) {
+  const normalized = line.replace(/^\s*[\*\-]\s+/, "• ");
+  const parts = normalized.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
 export default function Home() {
   const [languageMode, setLanguageMode] = useState<LanguageMode>("auto");
   const [inputText, setInputText] = useState("");
@@ -855,6 +866,9 @@ export default function Home() {
     return "bloom-idle";
   };
 
+  const hasActiveTurn =
+    !isListening && (isTranscribing || Boolean(currentQuery) || Boolean(currentResponse));
+
   const statusText = isListening
     ? "Listening... Speak now (tap ⏹ when done)"
     : isTranscribing
@@ -931,7 +945,7 @@ export default function Home() {
         </header>
 
         {/* Central Immersive Voice Assistant Stage (ChatGPT Voice Style) */}
-        <section className="assistant-central-stage">
+        <section className={`assistant-central-stage ${hasActiveTurn ? "has-active-turn" : ""}`}>
           {/* Glowing Blooming Avatar */}
           <div
             className={`voice-avatar-stage ${getBloomState()}`}
@@ -1096,7 +1110,7 @@ export default function Home() {
                       {responseLatency !== null && (
                         <span
                           className="latency-badge"
-                          title="Verified retrieval from Supabase pgvector + Groq"
+                          title="Verified retrieval from Supabase pgvector + LangGraph / Gemini"
                         >
                           ⚡ {(responseLatency / 1000).toFixed(2)}s • Grounded
                         </span>
@@ -1132,7 +1146,7 @@ export default function Home() {
                   <div className="turn-response-content">
                     {currentResponse.split("\n").map((line, i) => (
                       <p key={i} className="response-line">
-                        {line}
+                        {line.trim() ? renderFormattedLine(line) : "\u00A0"}
                       </p>
                     ))}
                   </div>

@@ -1,12 +1,14 @@
 /**
- * Query Preprocessor & Bilingual Normalizer for SARATHI
+ * Query Preprocessor, Intent Classifier & Bilingual Normalizer for SARATHI
  * Handles:
  * - Language detection (English, Kannada script, transliterated Kannada / code-mixed)
+ * - Fast conversational / mic-check / greeting / identity intent detection
  * - Indic-to-English institutional concept expansion (including spoken/STT inflections)
- * - Query cleaning and normalization
  */
 
 export type DetectedLanguage = "en" | "kn";
+export type QueryIntent = "greeting" | "identity" | "conversational" | "rag_query";
+export type ConversationalKind = "mic_check" | "smalltalk" | "thanks" | "goodbye" | null;
 
 export interface ProcessedQuery {
   original: string;
@@ -16,9 +18,10 @@ export interface ProcessedQuery {
   isCodeMixed: boolean;
   isGreeting: boolean;
   isIdentity: boolean;
+  intent: QueryIntent;
+  conversationalKind: ConversationalKind;
 }
 
-// Common institutional term translations (Kannada script & Transliterated to canonical search keywords)
 const INDIC_CONCEPT_MAP: Record<string, string> = {
   // Kannada Script mappings (written + common STT spoken/inflected forms)
   "ಹಾಸ್ಟೆಲ್": "hostel accommodation",
@@ -107,36 +110,71 @@ function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function normalizeForIntent(text: string): string {
+  return text
+    .replace(ZERO_WIDTH_REGEX, "")
+    .toLowerCase()
+    .trim()
+    .replace(/^[^\w\u0C80-\u0CFF]+|[^\w\u0C80-\u0CFF]+$/g, "")
+    .replace(/\s+/g, " ");
+}
+
 export function isKannadaScript(text: string): boolean {
   return /[\u0C80-\u0CFF]/.test(text);
 }
 
 export function isCodeMixedKannada(text: string): boolean {
-  return /\b(yaaru|yaru|yavudhu|yavudu|yavuvu|yava|eshtu|hege|hegidhe|heg\s*ide|bagge|thilisi|tilisi|heli|kodi|beku|namaskara|kannada|kannadadalli|maadabeku|maadi|idhe|ide|yavagalu|collegegalu|coursagalu|vidyarthi|dhaakhalathi|pravesha|yelli|enu|enide)\b/i.test(
+  return /\b(yaaru|yaru|yavudhu|yavudu|yavuvu|yava|eshtu|hege|hegidhe|heg\s*ide|bagge|thilisi|tilisi|heli|kodi|beku|namaskara|kannada|kannadadalli|maadabeku|maadi|idhe|ide|yavagalu|collegegalu|coursagalu|vidyarthi|dhaakhalathi|pravesha|yelli|enu|enide|kelistideya|kelisuttideya)\b/i.test(
     text
   );
 }
 
 export function isGreetingQuery(text: string): boolean {
-  const clean = text
-    .replace(ZERO_WIDTH_REGEX, "")
-    .toLowerCase()
-    .trim()
-    .replace(/^[^\w\u0C80-\u0CFF]+|[^\w\u0C80-\u0CFF]+$/g, "");
+  const clean = normalizeForIntent(text);
   return /^(hello|hi|hey|hii+|heyy+|namaste|namaskara|namaskar|namaskaram|good\s+morning|good\s+afternoon|good\s+evening|jai\s+sh?ri\s+gurudev|jai\s+sri\s+gurudeva?|ನಮಸ್ಕಾರ|ನಮಸ್ತೆ|ಹಲೋ|ಹಾಯ್|ಜೈ\s+ಶ್ರೀ\s+ಗುರುದೇವ್)(\s+(sarathi|saarthi|ಸಾರಥಿ|there))?$/i.test(
     clean
   );
 }
 
 export function isIdentityQuery(text: string): boolean {
-  const clean = text
-    .replace(ZERO_WIDTH_REGEX, "")
-    .toLowerCase()
-    .trim()
-    .replace(/^[^\w\u0C80-\u0CFF]+|[^\w\u0C80-\u0CFF]+$/g, "");
-  return /^(who\s+are\s+you|what\s+is\s+your\s+name|what\s+are\s+you|what\s+is\s+sarathi|tell\s+me\s+about\s+yourself|ನಿಮ್ಮ\s*ಹೆಸರೇನು|ನೀವು\s*ಯಾರು|ಸಾರಥಿ\s*ಯಾರು)$/i.test(
+  const clean = normalizeForIntent(text);
+  return /^(who\s+are\s+you|what\s+is\s+your\s+name|what\s+are\s+you|what\s+is\s+sarathi|tell\s+me\s+about\s+yourself|introduce\s+yourself|ನಿಮ್ಮ\s*ಹೆಸರೇನು|ನೀವು\s*ಯಾರು|ಸಾರಥಿ\s*ಯಾರು)$/i.test(
     clean
   );
+}
+
+export function detectConversationalKind(text: string): ConversationalKind {
+  const clean = normalizeForIntent(text).replace(/[,!?.'"]/g, "").replace(/\s+/g, " ");
+
+  if (
+    /^((hey|hi|hello|sarathi|saarthi)\s+)?(can\s+you\s+hear\s+me|do\s+you\s+hear\s+me|are\s+you\s+hearing\s+me|are\s+you\s+listening|are\s+you\s+there|are\s+you\s+awake|you\s+there|mic\s+test|mic\s+check|audio\s+test|voice\s+test|testing(\s+\d+)*|check(\s+check)*|hello\s+testing|ನನ್ನ\s*(ಮಾತು|ಧ್ವನಿ)\s*(ಕೇಳಿಸುತ್ತಿದೆಯಾ|ಕೇಳಿಸ್ತಾ\s*ಇದೆಯಾ)|ಕೇಳಿಸುತ್ತಿದೆಯಾ|ಕೇಳಿಸ್ತಾ\s*ಇದೆಯಾ|ನೀವು\s*ಕೇಳುತ್ತಿದ್ದೀರಾ)$/i.test(
+      clean
+    )
+  ) {
+    return "mic_check";
+  }
+
+  if (
+    /^((hey|hi|hello|sarathi|saarthi)\s+)?(how\s+are\s+you(\s+doing)?|how\s+do\s+you\s+do|what'?s\s+up|can\s+i\s+ask\s+(you\s+)?a\s+question|i\s+have\s+a\s+question|are\s+you\s+ready|help\s+me|ಹೇಗಿದ್ದೀರಾ|ನೀವು\s*ಹೇಗಿದ್ದೀರಿ|ಒಂದು\s*ಪ್ರಶ್ನೆ\s*ಕೇಳಬಹುದಾ)$/i.test(
+      clean
+    )
+  ) {
+    return "smalltalk";
+  }
+
+  if (
+    /^(thank\s+you(\s+so\s+much|\s+very\s+much|\s+sarathi|\s+saarthi)?|thanks(\s+a\s+lot|\s+sarathi|\s+saarthi)?|okay\s+thank\s+you|ok\s+thanks|ಧನ್ಯವಾದ|ಧನ್ಯವಾದಗಳು|ಥ್ಯಾಂಕ್ಸ್)$/i.test(
+      clean
+    )
+  ) {
+    return "thanks";
+  }
+
+  if (/^(bye|goodbye|see\s+you(\s+later)?|good\s+night|ಬೈ|ಹೋಗಿ\s*ಬರುತ್ತೇನೆ)$/i.test(clean)) {
+    return "goodbye";
+  }
+
+  return null;
 }
 
 export function processUserQuery(
@@ -160,8 +198,16 @@ export function processUserQuery(
 
   const isGreeting = isGreetingQuery(original);
   const isIdentity = isIdentityQuery(original);
+  const conversationalKind = !isGreeting && !isIdentity ? detectConversationalKind(original) : null;
 
-  // Extract expansion concepts (longest matching term first to avoid substring duplicates e.g. ಉಪಕುಲಪತಿ vs ಕುಲಪತಿ)
+  const intent: QueryIntent = isGreeting
+    ? "greeting"
+    : isIdentity
+    ? "identity"
+    : conversationalKind
+    ? "conversational"
+    : "rag_query";
+
   const sortedKeys = Object.keys(INDIC_CONCEPT_MAP).sort((a, b) => b.length - a.length);
   let workingOriginal = original;
   let workingLower = lower;
@@ -182,7 +228,6 @@ export function processUserQuery(
     }
   }
 
-  // Construct search query optimized for PostgreSQL English full-text search
   let combinedSearch: string;
   if (hasScript) {
     const latinTokens = original.match(/[a-zA-Z0-9]+/g) || [];
@@ -190,7 +235,6 @@ export function processUserQuery(
     const searchTerms = Array.from(new Set([...latinTokens, ...expansionTokens]));
     combinedSearch = searchTerms.join(" ").trim() || original;
   } else {
-    // Strip pure Kannada filler words like "enu", "enide" after expansion so FTS matches core keywords
     const cleanedOriginal = original
       .replace(/(\w+)-(\w+)/g, "$1 $2")
       .replace(/\b(enu|enide)\b/gi, " ")
@@ -213,5 +257,7 @@ export function processUserQuery(
     isCodeMixed: hasTranslit && !hasScript,
     isGreeting,
     isIdentity,
+    intent,
+    conversationalKind,
   };
 }

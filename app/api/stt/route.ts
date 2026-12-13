@@ -160,6 +160,63 @@ async function callGroqWhisper(
   return { ok: true, status: res.status, data };
 }
 
+async function transcribeWithGeminiFallback(
+  apiKey: string,
+  audioBuffer: ArrayBuffer,
+  mimeType: string,
+  requestedLang: RequestedLanguage
+): Promise<{ transcript: string; detectedLanguage: "en" | "kn" } | null> {
+  const base64Audio = Buffer.from(audioBuffer).toString("base64");
+  const normalizedMime = (mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
+  const langInstruction =
+    requestedLang === "kn"
+      ? "Transcribe the spoken audio strictly in Kannada script (ಕನ್ನಡ) if Kannada is spoken, or preserve proper acronyms like ACU/BGSIT/AIMS."
+      : requestedLang === "en"
+      ? "Transcribe the spoken audio strictly in English."
+      : "Transcribe the spoken audio verbatim in its spoken language (English or Kannada script ಕನ್ನಡ).";
+
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(
+      apiKey
+    )}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: `${langInstruction} Output ONLY the exact spoken transcript with no commentary. If there is only silence or background noise with no clear words, output EMPTY.`,
+              },
+              {
+                inlineData: {
+                  mimeType: normalizedMime,
+                  data: base64Audio,
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: { temperature: 0, maxOutputTokens: 256 },
+      }),
+      signal: AbortSignal.timeout(25000),
+    }
+  );
+
+  if (!res.ok) return null;
+  const json = (await res.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const text = (json.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "").trim();
+  if (!text || /^EMPTY\.?$/i.test(text)) {
+    return { transcript: "", detectedLanguage: requestedLang === "kn" ? "kn" : "en" };
+  }
+  const detectedLanguage: "en" | "kn" = /[\u0C80-\u0CFF]/.test(text) ? "kn" : "en";
+  return { transcript: text, detectedLanguage };
+}
+
 export async function POST(request: Request) {
   const startTime = Date.now();
 
@@ -185,7 +242,10 @@ export async function POST(request: Request) {
     }
 
     const groqApiKey = await getSecret("GROQ_API_KEY");
-    if (!groqApiKey) {
+    const geminiApiKey =
+      (await getSecret("GEMINI_API_KEY")) || (await getSecret("GOOGLE_API_KEY"));
+
+    if (!groqApiKey && !geminiApiKey) {
       return NextResponse.json(
         { error: "STT_UNAVAILABLE", message: "Speech transcription service is not configured." },
         { status: 503 }
@@ -196,6 +256,27 @@ export async function POST(request: Request) {
     const mimeType = audioEntry.type || "audio/webm";
     const fileName = "name" in audioEntry && typeof audioEntry.name === "string" ? audioEntry.name : undefined;
     const ext = getExtensionFromMime(mimeType, fileName);
+
+    if (!groqApiKey && geminiApiKey) {
+      const gemResult = await transcribeWithGeminiFallback(
+        geminiApiKey,
+        audioBuffer,
+        mimeType,
+        requestedLang
+      );
+      if (!gemResult) {
+        return NextResponse.json(
+          { error: "STT_FAILED", message: "Could not transcribe audio right now." },
+          { status: 502 }
+        );
+      }
+      return NextResponse.json({
+        transcript: gemResult.transcript,
+        emptyReason: gemResult.transcript ? undefined : "no-speech",
+        detectedLanguage: gemResult.detectedLanguage,
+        latency_ms: Date.now() - startTime,
+      });
+    }
 
     let chosenData: WhisperVerboseResponse | undefined;
 
@@ -210,6 +291,22 @@ export async function POST(request: Request) {
       );
 
       if (!result.ok || !result.data) {
+        if (geminiApiKey) {
+          const gemResult = await transcribeWithGeminiFallback(
+            geminiApiKey,
+            audioBuffer,
+            mimeType,
+            requestedLang
+          );
+          if (gemResult) {
+            return NextResponse.json({
+              transcript: gemResult.transcript,
+              emptyReason: gemResult.transcript ? undefined : "no-speech",
+              detectedLanguage: gemResult.detectedLanguage,
+              latency_ms: Date.now() - startTime,
+            });
+          }
+        }
         console.error(`Groq STT (${requestedLang}) failed [${result.status}]:`, result.errorText);
         return NextResponse.json(
           { error: "STT_FAILED", message: "Could not transcribe audio right now." },
@@ -229,6 +326,22 @@ export async function POST(request: Request) {
       );
 
       if (!autoResult.ok || !autoResult.data) {
+        if (geminiApiKey) {
+          const gemResult = await transcribeWithGeminiFallback(
+            geminiApiKey,
+            audioBuffer,
+            mimeType,
+            requestedLang
+          );
+          if (gemResult) {
+            return NextResponse.json({
+              transcript: gemResult.transcript,
+              emptyReason: gemResult.transcript ? undefined : "no-speech",
+              detectedLanguage: gemResult.detectedLanguage,
+              latency_ms: Date.now() - startTime,
+            });
+          }
+        }
         console.error(`Groq STT (auto) failed [${autoResult.status}]:`, autoResult.errorText);
         return NextResponse.json(
           { error: "STT_FAILED", message: "Could not transcribe audio right now." },
