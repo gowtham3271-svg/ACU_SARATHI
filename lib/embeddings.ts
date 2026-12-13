@@ -1,31 +1,38 @@
 import path from "path";
 import os from "os";
 
-// Configuration for serverless (Vercel / AWS Lambda) and Node.js environments
-// Singleton extractor promise
-let extractorInstance: any = null;
-let initPromise: Promise<any> | null = null;
+type FeatureExtractor = (
+  text: string,
+  options: { pooling: "mean"; normalize: boolean }
+) => Promise<{ data: Float32Array }>;
 
-async function getExtractor() {
+let extractorInstance: FeatureExtractor | null = null;
+let initPromise: Promise<FeatureExtractor | null> | null = null;
+
+async function getExtractor(): Promise<FeatureExtractor | null> {
   if (extractorInstance) return extractorInstance;
   if (!initPromise) {
     initPromise = (async () => {
       try {
         const { pipeline, env } = await import("@xenova/transformers");
-        
+
         // Serverless filesystems are read-only except os.tmpdir() (/tmp)
-        if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NODE_ENV === "production") {
+        if (
+          process.env.VERCEL ||
+          process.env.AWS_LAMBDA_FUNCTION_NAME ||
+          process.env.NODE_ENV === "production"
+        ) {
           env.cacheDir = path.join(os.tmpdir(), ".transformers-cache");
         }
 
         env.allowLocalModels = false;
         env.useBrowserCache = false;
 
-        const extractor = await pipeline(
+        const extractor = (await pipeline(
           "feature-extraction",
           "Xenova/all-MiniLM-L6-v2",
           { quantized: true }
-        );
+        )) as unknown as FeatureExtractor;
         extractorInstance = extractor;
         return extractor;
       } catch (err) {
@@ -42,7 +49,7 @@ async function getExtractor() {
  * Resilient to serverless cold starts or network timeouts with zero-vector fallback.
  */
 export async function generateEmbedding(text: string): Promise<number[]> {
-  const cleanText = text.trim().slice(0, 1500); // Guard against giant tokens
+  const cleanText = text.trim().slice(0, 1500);
   if (!cleanText) {
     return new Array(384).fill(0);
   }
@@ -61,7 +68,7 @@ export async function generateEmbedding(text: string): Promise<number[]> {
         pooling: "mean",
         normalize: true,
       });
-      return Array.from(output.data as Float32Array);
+      return Array.from(output.data);
     })();
 
     return await Promise.race([embedPromise, timeoutPromise]);

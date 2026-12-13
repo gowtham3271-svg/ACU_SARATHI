@@ -31,21 +31,23 @@ async function ingestKnowledge() {
   const items: RawKnowledgeItem[] = [];
   const seenIds = new Set<string>();
 
-  function traverse(node: any) {
+  function traverse(node: unknown) {
     if (Array.isArray(node)) {
       for (const item of node) traverse(item);
     } else if (node && typeof node === "object") {
-      if (node.id && node.title && node.content) {
-        if (!seenIds.has(node.id)) {
-          seenIds.add(node.id);
+      const obj = node as Record<string, unknown>;
+      if (obj.id && obj.title && obj.content) {
+        const idStr = String(obj.id);
+        if (!seenIds.has(idStr)) {
+          seenIds.add(idStr);
           items.push({
-            id: String(node.id),
-            title: String(node.title).trim(),
-            category: node.category ? String(node.category).trim() : "General",
-            department: node.department ? String(node.department).trim() : undefined,
-            content: String(node.content).trim(),
-            source: node.source ? String(node.source).trim() : "https://acu.edu.in",
-            keywords: Array.isArray(node.keywords) ? node.keywords : undefined,
+            id: idStr,
+            title: String(obj.title).trim(),
+            category: obj.category ? String(obj.category).trim() : "General",
+            department: obj.department ? String(obj.department).trim() : undefined,
+            content: String(obj.content).trim(),
+            source: obj.source ? String(obj.source).trim() : "https://acu.edu.in",
+            keywords: Array.isArray(obj.keywords) ? (obj.keywords as string[]) : undefined,
           });
         }
       }
@@ -71,7 +73,7 @@ async function ingestKnowledge() {
           const textToEmbed = `${item.title}. ${item.category}. ${item.content}`;
           const embedding = await generateEmbedding(textToEmbed);
 
-          const { data, error } = await supabase.rpc(
+          const { error } = await supabase.rpc(
             "upsert_institutional_knowledge_chunk",
             {
               p_doc_id: item.id,
@@ -92,8 +94,9 @@ async function ingestKnowledge() {
           } else {
             successCount++;
           }
-        } catch (err: any) {
-          console.error(`Error processing doc [${item.id}]:`, err?.message || err);
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(`Error processing doc [${item.id}]:`, msg);
           failCount++;
         }
       })

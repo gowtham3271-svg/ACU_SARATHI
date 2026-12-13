@@ -3,17 +3,35 @@ import { supabase, getSecret } from "@/lib/supabase";
 import { generateEmbedding } from "@/lib/embeddings";
 import { processUserQuery } from "@/lib/query-rewriter";
 
-export const maxDuration = 60; // Extend Vercel function timeout limit up to 60s
+export const maxDuration = 60;
 
-// Candidate Groq models in prioritized order (tested and verified)
+// Verified Groq candidate models in prioritized order
 const GROQ_MODELS = [
   "qwen/qwen3.8-27b",
   "openai/gpt-oss-120b",
   "openai/gpt-oss-20b",
-  "qwen/qwen3.6-27b",
 ];
 
-// Fallback canned responses if external LLM fails
+interface RetrievedChunk {
+  id: string;
+  doc_id: string;
+  title: string;
+  category: string;
+  department?: string;
+  content: string;
+  source_url: string;
+  authority_level: number;
+  vector_similarity: number;
+  fts_rank: number;
+  combined_score: number;
+}
+
+interface SourceItem {
+  title: string;
+  source: string;
+  category?: string;
+}
+
 function getSafeFallbackResponse(isKannada: boolean): string {
   if (isKannada) {
     return "ಜೈ ಶ್ರೀ ಗುರುದೇವ್ 🙏\n\nನಾನು ಆದಿಚುಂಚನಗಿರಿ ವಿಶ್ವವಿದ್ಯಾಲಯದ (ACU) ಅಧಿಕೃತ AI ಸಹಾಯಕ ಸಾರಥಿ. ತಾಂತ್ರಿಕ ಕಾರಣಗಳಿಂದ ತಾತ್ಕಾಲಿಕ ಅಡಚಣೆಯಾಗಿದೆ. ಪ್ರವೇಶ, ಕೋರ್ಸ್‌ಗಳು ಅಥವಾ ಸೌಲಭ್ಯಗಳ ಬಗ್ಗೆ ದಯವಿಟ್ಟು ನೇರವಾಗಿ ಪ್ರವೇಶ ಸಹಾಯವಾಣಿಗೆ ಕರೆ ಮಾಡಿ:\n• ಸಹಾಯವಾಣಿ: +91-9845199999\n• ಅಧಿಕೃತ ವೆಬ್‌ಸೈಟ್: https://acu.edu.in";
@@ -28,13 +46,51 @@ function getUnverifiedResponse(isKannada: boolean): string {
   return "Jai Sri Gurudev 🙏\n\nI couldn't verify that specific information from the official university sources available to me. To ensure you receive accurate details, please contact the ACU Admissions Office directly:\n• Admissions Helpline: +91-9845199999\n• Email: admission@acu.edu.in\n• Official Website: https://acu.edu.in";
 }
 
+function logTelemetry(params: {
+  question: string;
+  reply: string;
+  language: "en" | "kn";
+  latencyMs: number;
+  sources: SourceItem[];
+  context: Record<string, unknown>;
+}) {
+  supabase
+    .rpc("log_sarathi_question", {
+      p_question: params.question,
+      p_reply: params.reply,
+      p_language: params.language,
+      p_latency_ms: params.latencyMs,
+      p_sources: params.sources,
+      p_context: params.context,
+    })
+    .then(
+      ({ error }) => {
+        if (error) console.warn("Telemetry log warning:", error.message);
+      },
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn("Telemetry network error:", msg);
+      }
+    );
+}
+
 export async function POST(request: Request) {
   const startTime = Date.now();
 
+  let body: { message?: unknown; language?: unknown };
   try {
-    const body = await request.json();
-    const rawMessage = (body.message || "").trim();
-    const requestedLanguage = body.language || "auto";
+    body = (await request.json()) as { message?: unknown; language?: unknown };
+  } catch {
+    return NextResponse.json(
+      { error: "Invalid JSON request body." },
+      { status: 400 }
+    );
+  }
+
+  try {
+    const rawMessage = typeof body?.message === "string" ? body.message.trim() : "";
+    const requestedLanguage =
+      body?.language === "en" || body?.language === "kn" ? body.language : "auto";
 
     if (!rawMessage) {
       return NextResponse.json(
@@ -54,7 +110,7 @@ export async function POST(request: Request) {
         : "Jai Sri Gurudev 🙏\n\nHello! I am SARATHI (ಸಾರಥಿ), the official AI assistant at Adichunchanagiri University (ACU). Welcome to our campus!\n\nI can assist you with verified information regarding:\n• Admissions, eligibility, and fee details\n• Academic programs across Engineering (BGSIT), Medicine (AIMS), Pharmacy (SACP), Nursing & Management\n• Campus amenities, hostels, transport, and 1000-bed AHRC hospital\n\nHow may I help you today?";
 
       const latencyMs = Date.now() - startTime;
-      const sources = [
+      const sources: SourceItem[] = [
         {
           title: "ACU Admissions & Information Desk",
           source: "https://acu.edu.in",
@@ -62,23 +118,14 @@ export async function POST(request: Request) {
         },
       ];
 
-      supabase
-        .rpc("log_sarathi_question", {
-          p_question: rawMessage,
-          p_reply: greetingAnswer,
-          p_language: processed.detectedLanguage,
-          p_latency_ms: latencyMs,
-          p_sources: sources,
-          p_context: { isGreeting: true },
-        })
-        .then(
-          ({ error }) => {
-            if (error) console.warn("Telemetry log warning:", error.message);
-          },
-          (err: any) => {
-            console.warn("Telemetry network error:", err?.message || err);
-          }
-        );
+      logTelemetry({
+        question: rawMessage,
+        reply: greetingAnswer,
+        language: processed.detectedLanguage,
+        latencyMs,
+        sources,
+        context: { isGreeting: true },
+      });
 
       return NextResponse.json({
         answer: greetingAnswer,
@@ -95,7 +142,7 @@ export async function POST(request: Request) {
         : "Jai Sri Gurudev 🙏\n\nI am SARATHI (ಸಾರಥಿ) — the official intelligent AI campus assistant at Adichunchanagiri University (ACU), Karnataka. I am stationed here to assist students, parents, and visitors with accurate, verified information about admissions, degree programs, constituent colleges, campus amenities, and hostel facilities.";
 
       const latencyMs = Date.now() - startTime;
-      const sources = [
+      const sources: SourceItem[] = [
         {
           title: "About SARATHI • ACU",
           source: "https://acu.edu.in",
@@ -103,23 +150,14 @@ export async function POST(request: Request) {
         },
       ];
 
-      supabase
-        .rpc("log_sarathi_question", {
-          p_question: rawMessage,
-          p_reply: identityAnswer,
-          p_language: processed.detectedLanguage,
-          p_latency_ms: latencyMs,
-          p_sources: sources,
-          p_context: { isIdentity: true },
-        })
-        .then(
-          ({ error }) => {
-            if (error) console.warn("Telemetry log warning:", error.message);
-          },
-          (err: any) => {
-            console.warn("Telemetry network error:", err?.message || err);
-          }
-        );
+      logTelemetry({
+        question: rawMessage,
+        reply: identityAnswer,
+        language: processed.detectedLanguage,
+        latencyMs,
+        sources,
+        context: { isIdentity: true },
+      });
 
       return NextResponse.json({
         answer: identityAnswer,
@@ -146,47 +184,11 @@ export async function POST(request: Request) {
       console.error("Supabase hybrid search error:", rpcError.message);
     }
 
-    const chunks = (retrievedChunks || []) as Array<{
-      id: string;
-      doc_id: string;
-      title: string;
-      category: string;
-      department?: string;
-      content: string;
-      source_url: string;
-      authority_level: number;
-      vector_similarity: number;
-      fts_rank: number;
-      combined_score: number;
-    }>;
+    const chunks = (retrievedChunks || []) as RetrievedChunk[];
 
-    // Check confidence threshold: Minimum similarity or FTS rank (handle null/NaN/string safely)
-    const maxSim = chunks.length > 0 ? Math.max(...chunks.map((c) => {
-      const v = Number(c.vector_similarity);
-      return isNaN(v) ? 0 : v;
-    })) : 0;
-    const maxFts = chunks.length > 0 ? Math.max(...chunks.map((c) => {
-      const f = Number(c.fts_rank);
-      return isNaN(f) ? 0 : f;
-    })) : 0;
-
-    // If query is out-of-domain or has zero grounded relevance, refuse rather than hallucinate
-    if (chunks.length === 0 || (maxSim < 0.28 && maxFts === 0)) {
-      const refusalAnswer = getUnverifiedResponse(isKannada);
-      const latencyMs = Date.now() - startTime;
-
-      // Log unverified telemetry into sarathi schema
-      await supabase.rpc("log_sarathi_question", {
-        p_question: rawMessage,
-        p_reply: refusalAnswer,
-        p_language: processed.detectedLanguage,
-        p_latency_ms: latencyMs,
-        p_sources: [],
-        p_context: { unverified: true, maxSim, maxFts },
-      });
-
+    if (rpcError && chunks.length === 0) {
       return NextResponse.json({
-        answer: refusalAnswer,
+        answer: getSafeFallbackResponse(isKannada),
         language: processed.detectedLanguage,
         sources: [
           {
@@ -195,6 +197,55 @@ export async function POST(request: Request) {
             category: "Admissions Helpline",
           },
         ],
+        latency_ms: Date.now() - startTime,
+      });
+    }
+
+    // Check confidence threshold
+    const maxSim =
+      chunks.length > 0
+        ? Math.max(
+            ...chunks.map((c) => {
+              const v = Number(c.vector_similarity);
+              return Number.isNaN(v) ? 0 : v;
+            })
+          )
+        : 0;
+    const maxFts =
+      chunks.length > 0
+        ? Math.max(
+            ...chunks.map((c) => {
+              const f = Number(c.fts_rank);
+              return Number.isNaN(f) ? 0 : f;
+            })
+          )
+        : 0;
+
+    // If query is out-of-domain or has zero grounded relevance, refuse rather than hallucinate
+    if (chunks.length === 0 || (maxSim < 0.28 && maxFts === 0)) {
+      const refusalAnswer = getUnverifiedResponse(isKannada);
+      const latencyMs = Date.now() - startTime;
+      const refusalSources: SourceItem[] = [
+        {
+          title: "ACU Admissions Office",
+          source: "https://acu.edu.in",
+          category: "Admissions Helpline",
+        },
+      ];
+
+      logTelemetry({
+        question: rawMessage,
+        reply: refusalAnswer,
+        language: processed.detectedLanguage,
+        latencyMs,
+        sources: [],
+        context: { unverified: true, maxSim, maxFts },
+      });
+
+      return NextResponse.json({
+        answer: refusalAnswer,
+        language: processed.detectedLanguage,
+        sources: refusalSources,
         latency_ms: latencyMs,
       });
     }
@@ -231,6 +282,7 @@ ${contextXml}
     if (groqApiKey) {
       for (const model of GROQ_MODELS) {
         try {
+          const isReasoningModel = model.startsWith("openai/gpt-oss");
           const groqRes = await fetch(
             "https://api.groq.com/openai/v1/chat/completions",
             {
@@ -245,22 +297,30 @@ ${contextXml}
                   { role: "system", content: systemPrompt },
                   { role: "user", content: rawMessage },
                 ],
-                temperature: 0.2, // Low temperature for high factual precision
-                max_tokens: 800,
+                temperature: 0.2,
+                max_tokens: isReasoningModel ? 1400 : 800,
               }),
+              signal: AbortSignal.timeout(20000),
             }
           );
 
           if (groqRes.ok) {
-            const data = await groqRes.json();
-            const reply = data.choices?.[0]?.message?.content;
-            if (reply && reply.trim()) {
-              generatedAnswer = reply.trim();
+            const data = (await groqRes.json()) as {
+              choices?: Array<{ message?: { content?: string } }>;
+            };
+            const rawReply = data.choices?.[0]?.message?.content || "";
+            const cleanedReply = rawReply.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+            if (cleanedReply) {
+              generatedAnswer = cleanedReply;
               break;
             }
+          } else {
+            const errBody = await groqRes.text().catch(() => "");
+            console.warn(`Groq model ${model} returned ${groqRes.status}: ${errBody.slice(0, 150)}`);
           }
-        } catch (err) {
-          console.warn(`Groq model ${model} failed, attempting fallback...`);
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(`Groq model ${model} failed (${msg}), attempting fallback...`);
         }
       }
     }
@@ -273,38 +333,39 @@ ${contextXml}
     }
 
     const latencyMs = Date.now() - startTime;
+    const isLlmRefusal = /couldn't verify that information|ಮಾಹಿತಿಯನ್ನು ಪರಿಶೀಲಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ/i.test(
+      generatedAnswer
+    );
 
-    // Collect verified sources for citation
-    const sources = chunks.slice(0, 3).map((c) => ({
-      title: c.title,
-      source: c.source_url,
-      category: c.category,
-    }));
+    const sources: SourceItem[] = isLlmRefusal
+      ? [
+          {
+            title: "ACU Admissions Office",
+            source: "https://acu.edu.in",
+            category: "Admissions Helpline",
+          },
+        ]
+      : chunks.slice(0, 3).map((c) => ({
+          title: c.title,
+          source: c.source_url,
+          category: c.category,
+        }));
 
-    // 6. Asynchronous telemetry logging into sarathi.user_questions
-    supabase
-      .rpc("log_sarathi_question", {
-        p_question: rawMessage,
-        p_reply: generatedAnswer,
-        p_language: processed.detectedLanguage,
-        p_latency_ms: latencyMs,
-        p_sources: sources,
-        p_context: {
-          matched_chunks: chunks.map((c) => ({
-            id: c.doc_id,
-            title: c.title,
-            score: c.combined_score,
-          })),
-        },
-      })
-      .then(
-        ({ error }) => {
-          if (error) console.warn("Telemetry log warning:", error.message);
-        },
-        (err: any) => {
-          console.warn("Telemetry network error:", err?.message || err);
-        }
-      );
+    // 6. Asynchronous telemetry logging
+    logTelemetry({
+      question: rawMessage,
+      reply: generatedAnswer,
+      language: processed.detectedLanguage,
+      latencyMs,
+      sources,
+      context: {
+        matched_chunks: chunks.map((c) => ({
+          id: c.doc_id,
+          title: c.title,
+          score: c.combined_score,
+        })),
+      },
+    });
 
     return NextResponse.json({
       answer: generatedAnswer,
@@ -312,7 +373,7 @@ ${contextXml}
       sources,
       latency_ms: latencyMs,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("SARATHI Chat API Error:", error);
     const fallback = getSafeFallbackResponse(false);
     return NextResponse.json({

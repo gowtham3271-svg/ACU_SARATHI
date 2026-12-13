@@ -39,7 +39,7 @@ async function testRetrieval() {
     }
 
     console.log(`Embedding: ${embedTime}ms | Hybrid RPC: ${rpcTime}ms | Matches: ${data?.length || 0}`);
-    data?.forEach((m: any, idx: number) => {
+    (data as Array<{ combined_score: number; vector_similarity: number; fts_rank: number; title: string; content: string }> | null)?.forEach((m, idx: number) => {
       console.log(`  [${idx + 1}] Score: ${m.combined_score.toFixed(4)} (Sim: ${m.vector_similarity.toFixed(3)}, FTS: ${m.fts_rank.toFixed(3)}) - Title: "${m.title}"`);
       console.log(`      Content snippet: "${m.content.slice(0, 100)}..."`);
     });

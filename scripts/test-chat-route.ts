@@ -50,7 +50,7 @@ async function runChatTests() {
     console.log(`    Detected Language: ${data.language}`);
     console.log(`    Latency: ${data.latency_ms}ms`);
     console.log(`    Answer Snippet: ${data.answer?.slice(0, 180)}...`);
-    console.log(`    Sources: ${data.sources?.map((s: any) => s.title).join(", ") || "None"}`);
+    console.log(`    Sources: ${data.sources?.map((s: { title?: string }) => s.title).join(", ") || "None"}`);
   }
 }
 

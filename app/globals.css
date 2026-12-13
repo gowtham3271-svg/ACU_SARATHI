@@ -566,6 +566,56 @@ input {
   font-weight: 600;
 }
 
+.live-level-bars {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  margin-top: 8px;
+}
+
+.live-level-bars span {
+  width: 5px;
+  height: 22px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #fb7185 0%, #f43f5e 100%);
+  box-shadow: 0 0 10px rgba(244, 63, 94, 0.55);
+  transition: transform 0.07s ease-out;
+  transform-origin: center;
+}
+
+.voice-error-banner {
+  width: 100%;
+  max-width: 650px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  border-radius: 14px;
+  padding: 8px 14px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.voice-error-dismiss {
+  background: transparent;
+  border: none;
+  color: #fecaca;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.voice-error-dismiss:hover {
+  background: rgba(248, 113, 113, 0.25);
+}
+
 @keyframes liveCardFade {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
@@ -586,6 +636,7 @@ input {
   padding: 16px 20px;
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
   overflow-y: auto;
+  user-select: text;
 }
 
 .active-turn-card::-webkit-scrollbar {
@@ -711,6 +762,7 @@ input {
   padding-top: 8px;
   border-top: 1px dashed rgba(56, 189, 248, 0.2);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-size: 11px;
@@ -889,6 +941,8 @@ input {
 
   .voice-header {
     padding: 8px 12px;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   .brand-title {
