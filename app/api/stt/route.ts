@@ -160,6 +160,12 @@ async function callGroqWhisper(
   return { ok: true, status: res.status, data };
 }
 
+const GEMINI_STT_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-flash-lite-latest",
+];
+
 async function transcribeWithGeminiFallback(
   apiKey: string,
   audioBuffer: ArrayBuffer,
@@ -175,46 +181,54 @@ async function transcribeWithGeminiFallback(
       ? "Transcribe the spoken audio strictly in English."
       : "Transcribe the spoken audio verbatim in its spoken language (English or Kannada script ಕನ್ನಡ).";
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(
-      apiKey
-    )}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: "user",
-            parts: [
+  for (const modelName of GEMINI_STT_MODELS) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+          apiKey
+        )}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
               {
-                text: `${langInstruction} Output ONLY the exact spoken transcript with no commentary. If there is only silence or background noise with no clear words, output EMPTY.`,
-              },
-              {
-                inlineData: {
-                  mimeType: normalizedMime,
-                  data: base64Audio,
-                },
+                role: "user",
+                parts: [
+                  {
+                    text: `${langInstruction} Output ONLY the exact spoken transcript with no commentary. If there is only silence or background noise with no clear words, output EMPTY.`,
+                  },
+                  {
+                    inlineData: {
+                      mimeType: normalizedMime,
+                      data: base64Audio,
+                    },
+                  },
+                ],
               },
             ],
-          },
-        ],
-        generationConfig: { temperature: 0, maxOutputTokens: 256 },
-      }),
-      signal: AbortSignal.timeout(25000),
-    }
-  );
+            generationConfig: { temperature: 0, maxOutputTokens: 256 },
+          }),
+          signal: AbortSignal.timeout(10000),
+        }
+      );
 
-  if (!res.ok) return null;
-  const json = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const text = (json.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "").trim();
-  if (!text || /^EMPTY\.?$/i.test(text)) {
-    return { transcript: "", detectedLanguage: requestedLang === "kn" ? "kn" : "en" };
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = (json.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "").trim();
+      if (!text || /^EMPTY\.?$/i.test(text)) {
+        return { transcript: "", detectedLanguage: requestedLang === "kn" ? "kn" : "en" };
+      }
+      const detectedLanguage: "en" | "kn" = /[\u0C80-\u0CFF]/.test(text) ? "kn" : "en";
+      return { transcript: text, detectedLanguage };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`Gemini STT (${modelName}) failed: ${msg}`);
+    }
   }
-  const detectedLanguage: "en" | "kn" = /[\u0C80-\u0CFF]/.test(text) ? "kn" : "en";
-  return { transcript: text, detectedLanguage };
+  return null;
 }
 
 export async function GET() {

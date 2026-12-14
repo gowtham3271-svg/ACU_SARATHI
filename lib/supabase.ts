@@ -41,6 +41,9 @@ export async function getSecret(key: string): Promise<string> {
     }
     if (error) {
       console.warn(`Could not retrieve secret ${key} via RPC:`, error.message);
+      if (/permission denied|does not exist/i.test(error.message)) {
+        secretCache.set(key, { value: "", expiresAt: now + 5 * 60 * 1000 });
+      }
     }
   } catch (err) {
     console.warn(`Error fetching secret ${key}:`, err);
