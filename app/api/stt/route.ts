@@ -217,6 +217,16 @@ async function transcribeWithGeminiFallback(
   return { transcript: text, detectedLanguage };
 }
 
+export async function GET() {
+  const groqApiKey = await getSecret("GROQ_API_KEY");
+  const geminiApiKey =
+    (await getSecret("GEMINI_API_KEY")) || (await getSecret("GOOGLE_API_KEY"));
+  return NextResponse.json(
+    { cloudSttAvailable: Boolean(groqApiKey || geminiApiKey) },
+    { headers: { "Cache-Control": "no-store" } }
+  );
+}
+
 export async function POST(request: Request) {
   const startTime = Date.now();
 

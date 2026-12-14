@@ -176,6 +176,7 @@ export default function Home() {
   const isTranscribingRef = useRef(false);
   const autoVoiceRef = useRef(true);
   const preferWebSpeechRef = useRef(false);
+  const cloudSttAvailableRef = useRef<boolean | null>(null);
 
   // MediaRecorder + Web Audio VAD refs
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -292,6 +293,21 @@ export default function Home() {
     const handleVoicesChanged = () => controller.refreshVoices();
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.addEventListener?.("voiceschanged", handleVoicesChanged);
+    }
+
+    // Detect if cloud STT is configured on the deployment; otherwise route directly to Web Speech if available
+    if (typeof window !== "undefined") {
+      fetch("/api/stt")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { cloudSttAvailable?: boolean } | null) => {
+          if (data && typeof data.cloudSttAvailable === "boolean") {
+            cloudSttAvailableRef.current = data.cloudSttAvailable;
+            if (!data.cloudSttAvailable && getSpeechRecognitionCtor()) {
+              preferWebSpeechRef.current = true;
+            }
+          }
+        })
+        .catch(() => {});
     }
 
     return () => {
@@ -487,7 +503,11 @@ export default function Home() {
         recognitionRef.current = null;
 
         const code = event?.error;
-        if ((code === "network" || code === "service-not-allowed") && hasMediaRecorder) {
+        if (
+          (code === "network" || code === "service-not-allowed") &&
+          hasMediaRecorder &&
+          cloudSttAvailableRef.current !== false
+        ) {
           preferWebSpeechRef.current = false;
         }
         if (code !== "aborted") {
