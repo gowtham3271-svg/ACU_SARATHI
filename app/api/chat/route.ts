@@ -3,10 +3,15 @@ import { supabase } from "@/lib/supabase";
 import {
   runSarathiGraph,
   getSafeFallbackResponse,
+  ADMISSIONS_CONTACT,
+  type ConversationTurn,
   type SourceItem,
 } from "@/lib/sarathi-graph";
 
 export const maxDuration = 60;
+
+const MAX_MESSAGE_CHARS = 1000;
+const MAX_HISTORY = 6;
 
 function logTelemetry(params: {
   question: string;
@@ -29,44 +34,49 @@ function logTelemetry(params: {
       ({ error }) => {
         if (error) console.warn("Telemetry log warning:", error.message);
       },
-      (err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn("Telemetry network error:", msg);
-      }
+      (err: unknown) => console.warn("Telemetry network error:", err instanceof Error ? err.message : String(err))
     );
+}
+
+function parseHistory(raw: unknown): ConversationTurn[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (t): t is ConversationTurn =>
+        !!t &&
+        typeof t === "object" &&
+        ((t as ConversationTurn).role === "user" || (t as ConversationTurn).role === "assistant") &&
+        typeof (t as ConversationTurn).content === "string" &&
+        (t as ConversationTurn).content.trim().length > 0
+    )
+    .slice(-MAX_HISTORY)
+    .map((t) => ({ role: t.role, content: t.content.slice(0, MAX_MESSAGE_CHARS * 2) }));
 }
 
 export async function POST(request: Request) {
   const startTime = Date.now();
 
-  let body: { message?: unknown; language?: unknown };
+  let body: { message?: unknown; language?: unknown; history?: unknown };
   try {
-    body = (await request.json()) as { message?: unknown; language?: unknown };
+    body = await request.json();
   } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON request body." },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+  }
+
+  const rawMessage = typeof body?.message === "string" ? body.message.trim().slice(0, MAX_MESSAGE_CHARS) : "";
+  const requestedLanguage = body?.language === "en" || body?.language === "kn" ? body.language : "auto";
+  if (!rawMessage) {
+    return NextResponse.json({ error: "Message content is required." }, { status: 400 });
   }
 
   try {
-    const rawMessage = typeof body?.message === "string" ? body.message.trim() : "";
-    const requestedLanguage =
-      body?.language === "en" || body?.language === "kn" ? body.language : "auto";
-
-    if (!rawMessage) {
-      return NextResponse.json(
-        { error: "Message content is required." },
-        { status: 400 }
-      );
-    }
-
     const result = await runSarathiGraph({
       message: rawMessage,
       language: requestedLanguage,
+      history: parseHistory(body.history),
     });
-
     const latencyMs = Date.now() - startTime;
+    const r = result.retrieval;
 
     logTelemetry({
       question: rawMessage,
@@ -78,13 +88,13 @@ export async function POST(request: Request) {
         intent: result.intent,
         modelUsed: result.modelUsed,
         unverified: result.unverified,
-        maxSim: result.maxSim,
-        maxFts: result.maxFts,
-        matched_chunks: result.retrievedChunks.map((c) => ({
-          id: c.doc_id,
-          title: c.title,
-          score: c.combined_score,
-        })),
+        confidence: r?.confidence ?? null,
+        corrections: r?.corrections ?? {},
+        usedVectors: r?.usedVectors ?? false,
+        topKeywordScore: r?.topKeywordScore ?? 0,
+        topVectorScore: r?.topVectorScore ?? 0,
+        searchText: r?.searchText ?? null,
+        matched_chunks: (r?.chunks ?? []).map((c) => ({ id: c.id, title: c.title, score: Number(c.score.toFixed(4)) })),
       },
     });
 
@@ -93,21 +103,16 @@ export async function POST(request: Request) {
       language: result.language,
       sources: result.sources,
       model_used: result.modelUsed,
+      confidence: r?.confidence ?? "fastpath",
       latency_ms: latencyMs,
     });
   } catch (error: unknown) {
     console.error("SARATHI Chat API Error:", error);
-    const fallback = getSafeFallbackResponse(false);
     return NextResponse.json({
-      answer: fallback,
+      answer: getSafeFallbackResponse(false),
       language: "en",
-      sources: [
-        {
-          title: "Admissions Office",
-          source: "https://acu.edu.in",
-          category: "Admissions",
-        },
-      ],
+      sources: [{ title: "Admissions Office", source: ADMISSIONS_CONTACT.website, category: "Admissions" }],
+      model_used: "error-fallback",
       latency_ms: Date.now() - startTime,
     });
   }
