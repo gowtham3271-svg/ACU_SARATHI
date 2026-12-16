@@ -5,6 +5,59 @@ import { VoiceOutputController, detectIsKannadaText } from "@/lib/voice-audio";
 
 type LanguageMode = "auto" | "en" | "kn";
 
+type SourceLink = { title: string; source: string; category?: string };
+
+type Turn = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  lang?: "en" | "kn";
+  sources?: SourceLink[];
+  pending?: boolean;
+  failed?: boolean;
+};
+
+let turnCounter = 0;
+const newId = () => `${Date.now().toString(36)}-${++turnCounter}`;
+
+/** A new visitor gets a clean screen after this much inactivity. */
+const IDLE_RESET_MS = 90_000;
+
+const TOPICS: Array<{ kn: string; en: string; askEn: string; askKn: string }> = [
+  { kn: "ಶುಲ್ಕ", en: "Fees", askEn: "What are the fees for engineering courses at BGSIT?", askKn: "BGSIT ಎಂಜಿನಿಯರಿಂಗ್ ಕೋರ್ಸ್‌ಗಳ ಶುಲ್ಕ ಎಷ್ಟು?" },
+  { kn: "ಕೋರ್ಸ್‌ಗಳು", en: "Courses", askEn: "Which programmes does Adichunchanagiri University offer?", askKn: "ವಿಶ್ವವಿದ್ಯಾಲಯದಲ್ಲಿ ಯಾವ ಕೋರ್ಸ್‌ಗಳು ಇವೆ?" },
+  { kn: "ವೈದ್ಯಕೀಯ", en: "MBBS & medical", askEn: "How do I get MBBS admission at AIMS?", askKn: "AIMS ನಲ್ಲಿ MBBS ಪ್ರವೇಶ ಹೇಗೆ?" },
+  { kn: "ಅರ್ಹತೆ, ದಾಖಲೆಗಳು", en: "Eligibility & documents", askEn: "What documents are required for admission?", askKn: "ಪ್ರವೇಶಕ್ಕೆ ಯಾವ ದಾಖಲೆಗಳು ಬೇಕು?" },
+  { kn: "ಹಾಸ್ಟೆಲ್", en: "Hostel", askEn: "What are the hostel facilities and fees?", askKn: "ಹಾಸ್ಟೆಲ್ ಸೌಲಭ್ಯ ಮತ್ತು ಶುಲ್ಕ ಹೇಗಿದೆ?" },
+  { kn: "ಸಂಪರ್ಕ, ವಿಳಾಸ", en: "Contact & location", askEn: "How can I contact the admissions office, and where is the campus?", askKn: "ಪ್ರವೇಶ ಕಚೇರಿಯ ಸಂಪರ್ಕ ಮತ್ತು ವಿಳಾಸ ಏನು?" },
+];
+
+function sourceLabel(s: SourceLink): string {
+  try {
+    const u = new URL(s.source);
+    return `${s.title} (${u.hostname.replace(/^www\./, "")})`;
+  } catch {
+    return s.title;
+  }
+}
+
+function MicIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="9" y="2.5" width="6" height="12" rx="3" />
+      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" />
+    </svg>
+  );
+}
+
+function StopIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" />
+    </svg>
+  );
+}
+
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
   confidence?: number;
@@ -137,12 +190,7 @@ function renderFormattedLine(line: string) {
 export default function Home() {
   const [languageMode, setLanguageMode] = useState<LanguageMode>("auto");
   const [inputText, setInputText] = useState("");
-  const [currentQuery, setCurrentQuery] = useState<string>("");
-  const [currentResponse, setCurrentResponse] = useState<string>("");
-  const [currentSources, setCurrentSources] = useState<
-    Array<{ title: string; source: string; category?: string }>
-  >([]);
-  const [responseLatency, setResponseLatency] = useState<number | null>(null);
+  const [turns, setTurns] = useState<Turn[]>([]);
   const [isResponding, setIsResponding] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -151,8 +199,6 @@ export default function Home() {
   const [speechTranscript, setSpeechTranscript] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [autoVoice, setAutoVoice] = useState(true);
-  const [copied, setCopied] = useState(false);
-  const [currentLanguage, setCurrentLanguage] = useState<"en" | "kn">("en");
 
   const isClientMounted = useSyncExternalStore(
     emptySubscribe,
@@ -196,11 +242,15 @@ export default function Home() {
   const silenceTimerRef = useRef<number | null>(null);
   const currentTranscriptRef = useRef<string>("");
   const webSpeechSubmittedRef = useRef(false);
-  const copyTimerRef = useRef<number | null>(null);
+  const turnsRef = useRef<Turn[]>([]);
+  const isSpeakingRef = useRef(false);
+  const lastActivityRef = useRef(0);
+  const conversationEndRef = useRef<HTMLDivElement | null>(null);
 
   const getVoiceOutput = useCallback(() => {
     if (!voiceOutputRef.current) {
       voiceOutputRef.current = new VoiceOutputController((speaking) => {
+        isSpeakingRef.current = speaking;
         setIsSpeaking(speaking);
       });
     }
@@ -314,9 +364,6 @@ export default function Home() {
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.removeEventListener?.("voiceschanged", handleVoicesChanged);
       }
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
       abortActiveVoiceCapture(true);
       controller.stop();
     };
@@ -326,14 +373,14 @@ export default function Home() {
     autoVoiceRef.current = autoVoice;
   }, [autoVoice]);
 
-  const suggestions = [
-    { en: "Colleges under ACU", kn: "ACU ಅಡಿಯಲ್ಲಿರುವ ಕಾಲೇಜುಗಳು" },
-    { en: "BGSIT Engineering Courses", kn: "BGSIT ಇಂಜಿನಿಯರಿಂಗ್ ಕೋರ್ಸ್‌ಗಳು" },
-    { en: "MBBS Admission at AIMS", kn: "AIMS ವೈದ್ಯಕೀಯ ಪ್ರವೇಶ" },
-    { en: "Hostel & Food Facilities", kn: "ಹಾಸ್ಟೆಲ್ ಮತ್ತು ಊಟದ ಸೌಲಭ್ಯ" },
-    { en: "Admissions Helpline & Contact", kn: "ಪ್ರವೇಶ ಸಹಾಯವಾಣಿ ಮತ್ತು ಸಂಪರ್ಕ" },
-    { en: "Who is the Vice-Chancellor?", kn: "ವಿಶ್ವವಿದ್ಯಾಲಯದ ಉಪಕುಲಪತಿಗಳು ಯಾರು?" },
-  ];
+  const updateTurns = useCallback((next: (prev: Turn[]) => Turn[]) => {
+    setTurns((prev) => {
+      const value = next(prev);
+      turnsRef.current = value;
+      return value;
+    });
+  }, []);
+
 
   const speakText = useCallback(
     async (text: string, lang?: "en" | "kn") => {
@@ -357,16 +404,22 @@ export default function Home() {
 
       isRespondingRef.current = true;
       setIsResponding(true);
-      setCurrentQuery(queryToSend);
-      setCurrentResponse("");
-      setCurrentSources([]);
       setInputText("");
+      lastActivityRef.current = Date.now();
+
+      const history = turnsRef.current
+        .filter((t) => !t.pending && t.text)
+        .slice(-6)
+        .map((t) => ({ role: t.role, content: t.text }));
+      const userTurn: Turn = { id: newId(), role: "user", text: queryToSend };
+      const pendingId = newId();
+      updateTurns((prev) => [...prev, userTurn, { id: pendingId, role: "assistant", text: "", pending: true }]);
 
       try {
         const response = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: queryToSend, language: languageMode }),
+          body: JSON.stringify({ message: queryToSend, language: languageMode, history }),
         });
 
         if (!response.ok) {
@@ -376,44 +429,39 @@ export default function Home() {
         const data = (await response.json()) as {
           answer?: string;
           language?: "en" | "kn";
-          sources?: Array<{ title: string; source: string; category?: string }>;
-          latency_ms?: number;
+          sources?: SourceLink[];
         };
 
-        const answerText =
-          data.answer ||
-          "Jai Sri Gurudev 🙏\n\nI can assist you with information about Adichunchanagiri University.";
-        const detectedLang: "en" | "kn" =
-          data.language || (detectIsKannadaText(answerText) ? "kn" : "en");
+        const answerText = data.answer || "I can help with information about Adichunchanagiri University.";
+        const detectedLang: "en" | "kn" = data.language || (detectIsKannadaText(answerText) ? "kn" : "en");
 
-        setCurrentLanguage(detectedLang);
-        setCurrentResponse(answerText);
-        setCurrentSources(data.sources || []);
-        if (typeof data.latency_ms === "number") {
-          setResponseLatency(data.latency_ms);
-        }
-
+        updateTurns((prev) =>
+          prev.map((t) =>
+            t.id === pendingId ? { ...t, text: answerText, lang: detectedLang, sources: data.sources || [], pending: false } : t
+          )
+        );
         void speakText(answerText, detectedLang);
       } catch (error: unknown) {
         console.error("SARATHI Chat error:", error);
-        const isNetwork =
-          error instanceof TypeError && /fetch|failed|network/i.test(error.message);
+        const isNetwork = error instanceof TypeError && /fetch|failed|network/i.test(error.message);
         const isKn = languageMode === "kn" || /[\u0C80-\u0CFF]/.test(queryToSend);
         const errorMessage = isKn
           ? isNetwork
-            ? "ಜೈ ಶ್ರೀ ಗುರುದೇವ್ 🙏\n\nಸರ್ವರ್‌ಗೆ ಸಂಪರ್ಕಿಸಲು ಸಾಧ್ಯವಾಗುತ್ತಿಲ್ಲ. ದಯವಿಟ್ಟು ಸರ್ವರ್ ಚಾಲನೆಯಲ್ಲಿದೆಯೇ ಎಂದು ಪರಿಶೀಲಿಸಿ."
-            : "ಜೈ ಶ್ರೀ ಗುರುದೇವ್ 🙏\n\nಕ್ಷಮಿಸಿ, ವಿನಂತಿಯನ್ನು ಪ್ರಕ್ರಿಯೆಗೊಳಿಸಲು ಸಾಧ್ಯವಾಗುತ್ತಿಲ್ಲ."
+            ? "ಸಂಪರ್ಕ ಕಡಿತಗೊಂಡಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಕೇಳಿ, ಅಥವಾ ಪ್ರವೇಶ ಕಚೇರಿಗೆ ಕರೆ ಮಾಡಿ: 08234-287271."
+            : "ಈ ಪ್ರಶ್ನೆಗೆ ಈಗ ಉತ್ತರಿಸಲು ಆಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಕೇಳಿ."
           : isNetwork
-          ? "Jai Sri Gurudev 🙏\n\nUnable to connect to the SARATHI server. Please verify the server is running."
-          : "Jai Sri Gurudev 🙏\n\nSorry, I couldn't process your request right now.";
-        setCurrentResponse(errorMessage);
+          ? "The connection dropped. Please ask again, or call the Admissions Office on 08234-287271."
+          : "That question couldn't be answered just now. Please ask again.";
+        updateTurns((prev) =>
+          prev.map((t) => (t.id === pendingId ? { ...t, text: errorMessage, lang: isKn ? "kn" : "en", pending: false, failed: true } : t))
+        );
         void speakText(errorMessage, isKn ? "kn" : "en");
       } finally {
         isRespondingRef.current = false;
         setIsResponding(false);
       }
     },
-    [abortActiveVoiceCapture, getVoiceOutput, inputText, languageMode, speakText, stopSpeaking]
+    [abortActiveVoiceCapture, getVoiceOutput, inputText, languageMode, speakText, stopSpeaking, updateTurns]
   );
 
   const startWebSpeechCapture = useCallback(
@@ -861,407 +909,290 @@ export default function Home() {
   ]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-      void sendQuery(undefined, true);
-    }
+    // Let IME composition (Kannada keyboards) finish before Enter submits the form.
+    if (event.key === "Enter" && event.nativeEvent.isComposing) event.preventDefault();
   };
 
-  const copyToClipboard = async (text: string) => {
-    try {
-      await navigator.clipboard?.writeText(text);
-      setCopied(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
+  // A new visitor should never see the previous visitor's conversation.
+  useEffect(() => {
+    const markActive = () => {
+      lastActivityRef.current = Date.now();
+    };
+    markActive();
+    window.addEventListener("pointerdown", markActive);
+    window.addEventListener("keydown", markActive);
+    const timer = window.setInterval(() => {
+      const busy = isListeningRef.current || isRespondingRef.current || isTranscribingRef.current || isSpeakingRef.current;
+      if (busy) {
+        lastActivityRef.current = Date.now();
+        return;
       }
-      copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard API unavailable
-    }
+      if (turnsRef.current.length > 0 && Date.now() - lastActivityRef.current > IDLE_RESET_MS) {
+        updateTurns(() => []);
+        setLanguageMode("auto");
+        setVoiceError(null);
+      }
+    }, 5000);
+    return () => {
+      window.removeEventListener("pointerdown", markActive);
+      window.removeEventListener("keydown", markActive);
+      window.clearInterval(timer);
+    };
+  }, [updateTurns]);
+
+  useEffect(() => {
+    conversationEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [turns, isListening, isTranscribing]);
+
+  const startOver = () => {
+    abortActiveVoiceCapture(true);
+    stopSpeaking();
+    updateTurns(() => []);
+    setVoiceError(null);
+    setInputText("");
   };
 
-  const getBloomState = () => {
-    if (isListening) return "bloom-listening";
-    if (isTranscribing || isResponding) return "bloom-thinking";
-    if (isSpeaking) return "bloom-speaking";
-    return "bloom-idle";
-  };
-
-  const hasActiveTurn =
-    !isListening && (isTranscribing || Boolean(currentQuery) || Boolean(currentResponse));
+  const kn = languageMode === "kn";
+  const micState = isListening ? "listening" : isTranscribing || isResponding ? "thinking" : isSpeaking ? "speaking" : "idle";
 
   const statusText = isListening
-    ? "Listening... Speak now (tap ⏹ when done)"
+    ? kn
+      ? "ಕೇಳುತ್ತಿದ್ದೇನೆ… ಮಾತು ಮುಗಿದ ಮೇಲೆ ಮತ್ತೆ ಒತ್ತಿ"
+      : "Listening… tap again when you finish"
     : isTranscribing
-    ? "Transcribing your voice..."
+    ? kn
+      ? "ನಿಮ್ಮ ಮಾತನ್ನು ಬರೆದುಕೊಳ್ಳುತ್ತಿದ್ದೇನೆ…"
+      : "Writing down what you said…"
     : isResponding
-    ? "Analyzing ACU Knowledge..."
+    ? kn
+      ? "ಅಧಿಕೃತ ಮಾಹಿತಿಯಲ್ಲಿ ಹುಡುಕುತ್ತಿದ್ದೇನೆ…"
+      : "Checking the university's official information…"
     : isSpeaking
-    ? "Saarthi Speaking..."
-    : "Tap Microphone to Speak";
+    ? kn
+      ? "ಉತ್ತರ ಓದುತ್ತಿದ್ದೇನೆ"
+      : "Reading the answer aloud"
+    : kn
+    ? "ಮೈಕ್ ಒತ್ತಿ ಪ್ರಶ್ನೆ ಕೇಳಿ"
+    : "Tap the microphone and ask";
 
   return (
-    <main className="chatgpt-voice-page">
-      {/* Background Starry Galaxy Canvas */}
-      <div className="galaxy-bg">
-        <div className="stars"></div>
-        <div className="nebula-glow nebula-top"></div>
-        <div className="nebula-glow nebula-bottom"></div>
-      </div>
-
-      <div className="chatgpt-voice-container">
-        {/* Top Header Bar */}
-        <header className="voice-header">
-          <div className="header-brand">
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "3px", flexWrap: "wrap" }}>
-              <span className="brand-badge">SARATHI • ಸಾರಥಿ</span>
-              <span className="db-badge">🟢 Supabase pgvector</span>
-              <span className="db-badge" style={{ borderColor: "rgba(56,189,248,0.4)", color: "#38bdf8" }}>
-                🎙️ Neural HD Voice
-              </span>
-            </div>
-            <h1 className="brand-title">Adichunchanagiri University</h1>
+    <main className="kiosk">
+      <header className="kiosk-bar">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">
+            ಸಾ
+          </span>
+          <div>
+            <p className="brand-name">
+              Sarathi <span lang="kn">ಸಾರಥಿ</span>
+            </p>
+            <p className="brand-org">Adichunchanagiri University admissions desk</p>
           </div>
+        </div>
 
-          <div className="header-controls">
-            {/* Language Switcher */}
-            <div className="lang-pill" role="group" aria-label="Language Mode">
+        <div className="bar-controls">
+          <div className="lang-switch" role="group" aria-label="Answer language">
+            {(
+              [
+                ["kn", "ಕನ್ನಡ"],
+                ["en", "English"],
+                ["auto", "Auto"],
+              ] as const
+            ).map(([mode, label]) => (
               <button
+                key={mode}
                 type="button"
-                className={`lang-option ${languageMode === "auto" ? "active" : ""}`}
-                onClick={() => setLanguageMode("auto")}
+                lang={mode === "kn" ? "kn" : undefined}
+                aria-pressed={languageMode === mode}
+                className="lang-btn"
+                onClick={() => setLanguageMode(mode)}
               >
-                🌐 Auto
+                {label}
               </button>
-              <button
-                type="button"
-                className={`lang-option ${languageMode === "en" ? "active" : ""}`}
-                onClick={() => setLanguageMode("en")}
-              >
-                English
-              </button>
-              <button
-                type="button"
-                className={`lang-option ${languageMode === "kn" ? "active" : ""}`}
-                onClick={() => setLanguageMode("kn")}
-              >
-                ಕನ್ನಡ
-              </button>
-            </div>
-
-            {/* Voice Toggle */}
-            <button
-              type="button"
-              className={`voice-icon-btn ${autoVoice ? "active" : ""}`}
-              onClick={() => {
-                if (isSpeaking) stopSpeaking();
-                setAutoVoice((prev) => !prev);
-              }}
-              title={autoVoice ? "Voice Output Active (Click to Mute)" : "Voice Muted (Click to Unmute)"}
-              aria-label="Toggle Voice"
-            >
-              {autoVoice ? "🔊" : "🔇"}
-            </button>
+            ))}
           </div>
-        </header>
-
-        {/* Central Immersive Voice Assistant Stage (ChatGPT Voice Style) */}
-        <section className={`assistant-central-stage ${hasActiveTurn ? "has-active-turn" : ""}`}>
-          {/* Glowing Blooming Avatar */}
-          <div
-            className={`voice-avatar-stage ${getBloomState()}`}
-            onClick={toggleListening}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                toggleListening();
-              }
+          <button
+            type="button"
+            className="bar-btn"
+            aria-pressed={autoVoice}
+            onClick={() => {
+              if (isSpeaking) stopSpeaking();
+              setAutoVoice((prev) => !prev);
             }}
-            aria-label={isListening ? "Stop listening and submit" : "Tap to speak"}
-            title={isListening ? "Listening... Click to Stop & Send" : "Click to Speak"}
           >
-            <div className="blooming-aura">
-              <div className="aura-ring ring-1"></div>
-              <div className="aura-ring ring-2"></div>
-              <div className="aura-ring ring-3"></div>
-
-              {/* Robot Face */}
-              <div className="robot-head">
-                <div className="robot-visor">
-                  <span className="antenna left-antenna"></span>
-                  <span className="antenna right-antenna"></span>
-                  <span className="eye left-eye"></span>
-                  <span className="eye right-eye"></span>
-
-                  <div className="mouth">
-                    {isSpeaking ? (
-                      <div className="voice-equalizer">
-                        <span></span>
-                        <span></span>
-                        <span></span>
-                        <span></span>
-                        <span></span>
-                      </div>
-                    ) : isListening ? (
-                      <div className="mic-wave-indicator">
-                        <span></span>
-                        <span></span>
-                        <span></span>
-                      </div>
-                    ) : (
-                      <div className="mouth-smile"></div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Assistant Status Badge */}
-          <div className="voice-status-pill" aria-live="polite">
-            <span
-              className={`status-light ${
-                isListening
-                  ? "listening"
-                  : isTranscribing || isResponding
-                  ? "responding"
-                  : isSpeaking
-                  ? "speaking"
-                  : "idle"
-              }`}
-            ></span>
-            <span className="status-label">{statusText}</span>
-            {isListening && (
-              <button
-                type="button"
-                className="stop-btn"
-                onClick={() => abortActiveVoiceCapture(true)}
-                title="Cancel Voice Capture"
-              >
-                ✕ Cancel
-              </button>
-            )}
-            {isSpeaking && (
-              <button
-                type="button"
-                className="stop-btn"
-                onClick={stopSpeaking}
-                title="Stop Speaking"
-              >
-                ⏹ Stop
-              </button>
-            )}
-          </div>
-
-          {/* Clear Voice / Microphone Feedback Banner */}
-          {voiceError && (
-            <div className="voice-error-banner" role="alert">
-              <span>⚠️ {voiceError}</span>
-              <button
-                type="button"
-                className="voice-error-dismiss"
-                onClick={() => setVoiceError(null)}
-                aria-label="Dismiss voice notice"
-              >
-                ✕
-              </button>
-            </div>
+            {autoVoice ? (kn ? "ಧ್ವನಿ ಆನ್" : "Voice on") : kn ? "ಧ್ವನಿ ಆಫ್" : "Voice off"}
+          </button>
+          {turns.length > 0 && (
+            <button type="button" className="bar-btn bar-btn-strong" onClick={startOver}>
+              {kn ? "ಹೊಸ ಸಂದರ್ಶಕ" : "New visitor"}
+            </button>
           )}
+        </div>
+      </header>
 
-          {/* Active Live Spoken Preview / Audio Level Meter (While User Speaks) */}
-          {isListening && (
-            <div className="live-speech-card">
-              <span className="live-label">
-                {speechTranscript ? "🎙️ YOU ARE SAYING:" : "🎙️ LISTENING — SPEAK CLEARLY"}
-              </span>
-              {speechTranscript ? (
-                <p className="live-text">&ldquo;{speechTranscript}&rdquo;</p>
+      <section className="conversation" aria-live="polite" aria-label="Conversation">
+        {turns.length === 0 ? (
+          <div className="welcome">
+            <h1 className="welcome-title">
+              <span lang="kn">ನಮಸ್ಕಾರ</span>
+              <span className="welcome-en">I&apos;m Sarathi. Ask me anything about admissions.</span>
+            </h1>
+            <p className="welcome-sub">
+              Speak in Kannada or English. I answer from the university&apos;s official information.
+            </p>
+            <div className="topics" role="list">
+              {TOPICS.map((t) => (
+                <button
+                  key={t.en}
+                  type="button"
+                  role="listitem"
+                  className="topic"
+                  onClick={() => void sendQuery(kn ? t.askKn : t.askEn, true)}
+                >
+                  <span className="topic-kn" lang="kn">
+                    {t.kn}
+                  </span>
+                  <span className="topic-en">{t.en}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <ol className="turns">
+            {turns.map((turn) =>
+              turn.role === "user" ? (
+                <li key={turn.id} className="turn turn-user">
+                  <p>{turn.text}</p>
+                </li>
               ) : (
-                <div className="live-level-bars" aria-hidden="true">
-                  {[0.35, 0.65, 1, 0.8, 0.5, 0.9, 0.45].map((weight, idx) => (
-                    <span
-                      key={idx}
-                      style={{
-                        transform: `scaleY(${Math.max(0.2, Math.min(1.4, 0.25 + micLevel * weight * 1.3))})`,
-                      }}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Active Dialogue Display (User Question & Saarthi Answer) */}
-          {!isListening && (isTranscribing || currentQuery || currentResponse) ? (
-            <div className="active-turn-card">
-              {/* User Question */}
-              {currentQuery && (
-                <div className="turn-user-box">
-                  <span className="turn-role-tag">👤 You asked</span>
-                  <p className="turn-query-text">{currentQuery}</p>
-                </div>
-              )}
-
-              {/* Assistant Thinking / Answer */}
-              {isTranscribing ? (
-                <div className="turn-assistant-box thinking">
-                  <div className="galaxy-typing-dots">
-                    <span></span>
-                    <span></span>
-                    <span></span>
-                  </div>
-                  <span className="thinking-note">Converting your speech to text...</span>
-                </div>
-              ) : isResponding ? (
-                <div className="turn-assistant-box thinking">
-                  <div className="galaxy-typing-dots">
-                    <span></span>
-                    <span></span>
-                    <span></span>
-                  </div>
-                  <span className="thinking-note">Fetching verified ACU information...</span>
-                </div>
-              ) : currentResponse ? (
-                <div className="turn-assistant-box">
-                  <div className="turn-header">
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                      <span className="turn-assistant-tag">🤖 SARATHI</span>
-                      {responseLatency !== null && (
-                        <span
-                          className="latency-badge"
-                          title="Verified retrieval from Supabase pgvector + LangGraph / Gemini"
+                <li key={turn.id} className={`turn turn-sarathi${turn.failed ? " is-failed" : ""}`} lang={turn.lang === "kn" ? "kn" : "en"}>
+                  {turn.pending ? (
+                    <p className="thinking">
+                      <span className="thinking-dots" aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                      {kn ? "ಹುಡುಕುತ್ತಿದ್ದೇನೆ…" : "Looking this up…"}
+                    </p>
+                  ) : (
+                    <>
+                      <div className="answer">
+                        {turn.text.split("\n").map((line, i) =>
+                          line.trim() ? (
+                            <p key={i} className={/^\s*[•*-]\s+/.test(line) ? "answer-point" : undefined}>
+                              {renderFormattedLine(line)}
+                            </p>
+                          ) : null
+                        )}
+                      </div>
+                      <div className="answer-foot">
+                        <button
+                          type="button"
+                          className="replay"
+                          onClick={() => {
+                            autoVoiceRef.current = true;
+                            setAutoVoice(true);
+                            getVoiceOutput().prime();
+                            void speakText(turn.text, turn.lang);
+                          }}
                         >
-                          ⚡ {(responseLatency / 1000).toFixed(2)}s • Grounded
-                        </span>
-                      )}
-                    </div>
-                    <div className="card-actions">
-                      <button
-                        type="button"
-                        className="card-tool-btn"
-                        onClick={() => {
-                          autoVoiceRef.current = true;
-                          setAutoVoice(true);
-                          getVoiceOutput().prime();
-                          void speakText(currentResponse, currentLanguage);
-                        }}
-                        title="Replay Voice"
-                        aria-label="Replay Voice"
-                      >
-                        🔊
-                      </button>
-                      <button
-                        type="button"
-                        className="card-tool-btn"
-                        onClick={() => void copyToClipboard(currentResponse)}
-                        title={copied ? "Copied!" : "Copy text"}
-                        aria-label="Copy text"
-                      >
-                        {copied ? "✓" : "📋"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="turn-response-content">
-                    {currentResponse.split("\n").map((line, i) => (
-                      <p key={i} className="response-line">
-                        {line.trim() ? renderFormattedLine(line) : "\u00A0"}
-                      </p>
-                    ))}
-                  </div>
-
-                  {/* Sources */}
-                  {currentSources.length > 0 && (
-                    <div className="turn-sources">
-                      <span className="source-title">Official Source:</span>
-                      {currentSources.map((s, idx) => (
-                        <a
-                          key={idx}
-                          href={s.source}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="source-link"
-                        >
-                          {s.title}
-                        </a>
-                      ))}
-                    </div>
+                          {turn.lang === "kn" ? "ಮತ್ತೆ ಕೇಳಿಸು" : "Read aloud again"}
+                        </button>
+                        {turn.sources && turn.sources.length > 0 && (
+                          <p className="sources">
+                            {turn.lang === "kn" ? "ಮೂಲ: " : "Source: "}
+                            {turn.sources.map(sourceLabel).join("; ")}
+                          </p>
+                        )}
+                      </div>
+                    </>
                   )}
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            /* Quick Suggestion Chips (When Idle & No Active Turn) */
-            !isListening && (
-              <div className="quick-starters-tray">
-                <span className="starters-label">Try asking:</span>
-                <div className="starters-grid">
-                  {suggestions.map((item, index) => {
-                    const text = languageMode === "kn" ? item.kn : item.en;
-                    return (
-                      <button
-                        key={index}
-                        type="button"
-                        className="starter-chip"
-                        onClick={() => void sendQuery(text, true)}
-                      >
-                        {text}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )
-          )}
-        </section>
-
-        {/* Bottom Giant ChatGPT Mic Bar */}
-        <footer className="voice-footer">
-          <div className="voice-input-wrapper">
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={
-                isListening
-                  ? "Listening... Speak your question..."
-                  : isTranscribing
-                  ? "Transcribing voice..."
-                  : "Ask about ACU (Courses, Admissions, Leadership, Hostels)..."
-              }
-              className="voice-text-field"
-              disabled={isResponding || isTranscribing}
-            />
-
-            {/* Giant ChatGPT Style Voice Mic Button */}
-            {micSupported && (
-              <button
-                type="button"
-                className={`giant-voice-btn ${isListening ? "active-recording" : ""}`}
-                onClick={toggleListening}
-                disabled={isResponding || isTranscribing}
-                title={isListening ? "Stop & Submit" : "Click to Speak"}
-                aria-label={isListening ? "Stop recording and send" : "Start speaking"}
-              >
-                {isListening ? "⏹" : "🎤"}
-              </button>
+                </li>
+              )
             )}
+          </ol>
+        )}
+        {isListening && (
+          <p className="live-transcript" aria-live="polite">
+            {speechTranscript ? `“${speechTranscript}”` : kn ? "ಮಾತನಾಡಿ…" : "Go ahead, I'm listening…"}
+          </p>
+        )}
+        <div ref={conversationEndRef} />
+      </section>
 
-            {/* Send Button */}
-            <button
-              type="button"
-              className="voice-send-btn"
-              onClick={() => void sendQuery(undefined, true)}
-              disabled={isResponding || isTranscribing || !inputText.trim()}
-              aria-label="Send query"
-            >
-              ➤
+      <footer className="console">
+        {voiceError && (
+          <div className="notice" role="alert">
+            <span>{voiceError}</span>
+            <button type="button" onClick={() => setVoiceError(null)} aria-label="Dismiss">
+              ✕
             </button>
           </div>
-        </footer>
-      </div>
+        )}
+
+        <p className="status" data-state={micState}>
+          {statusText}
+        </p>
+
+        <div className="mic-row">
+          {isListening && (
+            <button type="button" className="side-btn" onClick={() => abortActiveVoiceCapture(true)}>
+              {kn ? "ರದ್ದು" : "Cancel"}
+            </button>
+          )}
+          {micSupported && (
+            <button
+              type="button"
+              className="mic"
+              data-state={micState}
+              style={{ ["--level" as string]: String(Math.min(1, micLevel * 1.4)) }}
+              onClick={toggleListening}
+              disabled={isResponding || isTranscribing}
+              aria-label={isListening ? "Stop and send" : "Ask by voice"}
+            >
+              <svg className="core" viewBox="0 0 240 240" aria-hidden="true">
+                <circle className="core-ticks" cx="120" cy="120" r="114" />
+                <circle className="core-arc core-arc-a" cx="120" cy="120" r="100" />
+                <circle className="core-arc core-arc-b" cx="120" cy="120" r="88" />
+                <circle className="core-level" cx="120" cy="120" r="74" />
+                <circle className="core-heart" cx="120" cy="120" r="58" />
+              </svg>
+              <span className="mic-glyph">{isListening ? <StopIcon /> : <MicIcon />}</span>
+            </button>
+          )}
+          {isSpeaking && (
+            <button type="button" className="side-btn" onClick={stopSpeaking}>
+              {kn ? "ನಿಲ್ಲಿಸು" : "Stop reading"}
+            </button>
+          )}
+        </div>
+      </footer>
+
+      <form
+          className="typebar"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendQuery(undefined, true);
+          }}
+        >
+          <label className="sr-only" htmlFor="question">
+            Type your question
+          </label>
+          <input
+            id="question"
+            type="text"
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={kn ? "ಅಥವಾ ಇಲ್ಲಿ ಟೈಪ್ ಮಾಡಿ…" : "Or type your question…"}
+            autoComplete="off"
+            disabled={isResponding || isTranscribing}
+          />
+          <button type="submit" disabled={isResponding || isTranscribing || !inputText.trim()}>
+            {kn ? "ಕೇಳಿ" : "Ask"}
+          </button>
+        </form>
     </main>
   );
 }
